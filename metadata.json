@@ -1,0 +1,6 @@
+{
+  "name": "Bitform",
+  "description": "An interactive 256x256 binary bitfield game where you select geometric forms—triangles, cubes, squares, diamonds, hexagons, circles, and crosses—and draw them wherever random 0 and 1 bits match each form.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
