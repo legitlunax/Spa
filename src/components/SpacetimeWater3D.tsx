@@ -9,6 +9,7 @@ import {
   ChevronUp,
   CircleDot,
   Eye,
+  Fish,
   Footprints,
   Grid3X3,
   Layers,
@@ -47,6 +48,17 @@ import {
   type InteriorEngineeringMode,
   type SpacetimeWaterInteriorState,
 } from '../game/spacetimeWaterInterior';
+import {
+  FISH_COUNT,
+  createSpacetimeWaterFish,
+  stepSpacetimeWaterFish,
+  type SpacetimeWaterFishState,
+} from '../game/spacetimeWaterFish';
+import {
+  FISH_FRAGMENT_SHADER,
+  FISH_VERTEX_SHADER,
+  createSculptedFishGeometry,
+} from '../game/spacetimeWaterFishMesh';
 
 interface SpacetimeWater3DProps {
   onProjectBitfield: (bits: Uint8Array, label: string, accentColor: string) => void;
@@ -94,6 +106,7 @@ const _dummyScale = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _velDir = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
+const _fishEuler = new THREE.Euler(0, 0, 0, 'YZX');
 
 const INTERIOR_MODE_CYCLE: ReadonlyArray<{ id: InteriorEngineeringMode; label: string }> = [
   { id: 'full', label: 'Currents: Full' },
@@ -738,13 +751,15 @@ const WATER_SIDE_FRAGMENT_SHADER = `
     vec3 bodyCol = mix(topAqua, midTeal, smoothstep(0.0, 0.95, depthBelowTop));
     bodyCol = mix(bodyCol, deepSapphire, smoothstep(0.75, 2.85, depthBelowTop));
 
-    // 2. Animated underwater sunlit volumetric caustic shafts descending through the cuboid
-    float rayCoordA = vWallUv.x * 16.0 - vHeightFrac * 3.4 + uTime * 0.42;
-    float rayCoordB = vWallUv.x * 25.0 - vHeightFrac * 4.8 - uTime * 0.31;
-    float rayA = pow(0.5 + 0.5 * sin(rayCoordA), 4.0);
-    float rayB = pow(0.5 + 0.5 * sin(rayCoordB), 3.0);
-    float godRay = (rayA * 0.65 + rayB * 0.35) * smoothstep(0.05, 0.95, vHeightFrac) * (0.45 + vCaustic * 0.95);
-    bodyCol += vec3(0.36, 0.88, 0.92) * godRay * 0.32;
+    // 2. URP Snell-Refracted Volumetric Crepuscular God-Rays descending through the cuboid
+    float rayCoordA = vWallUv.x * 15.0 - vHeightFrac * 4.2 + uTime * 0.36;
+    float rayCoordB = vWallUv.x * 24.0 - vHeightFrac * 5.6 - uTime * 0.27;
+    float rayCoordC = vWallUv.x * 9.5 - vHeightFrac * 2.8 + uTime * 0.19;
+    float rayA = pow(0.5 + 0.5 * sin(rayCoordA), 5.0);
+    float rayB = pow(0.5 + 0.5 * sin(rayCoordB), 4.0);
+    float rayC = pow(0.5 + 0.5 * sin(rayCoordC), 3.0);
+    float godRay = (rayA * 0.52 + rayB * 0.28 + rayC * 0.20) * smoothstep(0.04, 0.96, vHeightFrac) * (0.55 + vCaustic * 1.05);
+    bodyCol += mix(vec3(0.42, 0.92, 0.96), uSunColor, 0.28) * godRay * 0.38;
 
     // 2b. Diffused Stratified Ocean Current Streamlines & Internal Baroclinic Thermocline Bands
     // Upper ocean flows forward while deep abyssal layer returns smoothly in opposite shear!
@@ -761,7 +776,7 @@ const WATER_SIDE_FRAGMENT_SHADER = `
 
     // Subtle shimmering interior water caustics near the seabed
     float subCaustic = vnoise(vec2(vWallUv.x * 24.0 + uTime * 0.28, vHeightFrac * 9.0 - uTime * 0.18));
-    bodyCol += vec3(0.22, 0.64, 0.72) * pow(subCaustic, 2.4) * 0.14;
+    bodyCol += vec3(0.26, 0.72, 0.78) * pow(subCaustic, 2.2) * 0.17;
 
     // 3. Suspended seabed silt/turbidity cloud hugging the lower half of the 3D water column
     float siltLayer = (1.0 - smoothstep(0.0, 0.56, vHeightFrac)) * clamp(turbidity * 1.15, 0.0, 1.0);
@@ -780,21 +795,23 @@ const WATER_SIDE_FRAGMENT_SHADER = `
       bodyCol = mix(bodyCol, metricTint, clamp(isoLine * 0.32 + entGlow * 0.45, 0.0, 0.64));
     }
 
-    // 5. Crisp optical glass-cutaway meniscus line along undulating top edge + cuboid corner bevels
+    // 5. Crisp optical glass-cutaway meniscus line along undulating top edge + URP prism corner dispersion
     float meniscusBright = smoothstep(0.962, 0.997, vHeightFrac);
     float meniscusShadow = smoothstep(0.915, 0.962, vHeightFrac) * (1.0 - meniscusBright);
     float edgeCorner = smoothstep(0.478, 0.4995, abs(vWallUv.x - 0.5));
+    float prismBand = smoothstep(0.464, 0.492, abs(vWallUv.x - 0.5)) * (1.0 - edgeCorner);
     float baseSeam = smoothstep(0.032, 0.0, vHeightFrac);
 
     bodyCol *= (1.0 - meniscusShadow * 0.18);
-    bodyCol = mix(bodyCol, vec3(0.90, 0.98, 1.0), meniscusBright * (0.68 + vFoam * 0.25));
-    bodyCol += vec3(0.68, 0.92, 0.98) * edgeCorner * 0.36;
+    bodyCol = mix(bodyCol, vec3(0.92, 0.99, 1.0), meniscusBright * (0.72 + vFoam * 0.25));
+    bodyCol += vec3(0.70, 0.94, 1.0) * edgeCorner * 0.42;
+    bodyCol += vec3(0.18, 0.44, 0.68) * prismBand * 0.24;
     bodyCol = mix(bodyCol, vec3(0.04, 0.24, 0.36), baseSeam * 0.35);
 
-    // 6. Optical Fresnel sheen & sunlit specular on the outer vertical glass-like water walls
-    float fresnel = 0.04 + 0.72 * pow(1.0 - NdotV, 3.6);
-    float spec = pow(max(dot(N, H), 0.0), 160.0) * 0.95;
-    vec3 skyReflect = mix(vec3(0.76, 0.88, 0.95), vec3(0.95, 0.97, 0.99), fresnel);
+    // 6. Optical Fresnel sheen & URP sunlit GGX specular on the outer vertical glass-like water walls
+    float fresnel = 0.04 + 0.74 * pow(1.0 - NdotV, 3.6);
+    float spec = (pow(max(dot(N, H), 0.0), 210.0) * 1.15 + pow(max(dot(N, H), 0.0), 38.0) * 0.14);
+    vec3 skyReflect = mix(vec3(0.76, 0.88, 0.95), vec3(0.96, 0.98, 1.0), fresnel);
     vec3 finalCol = mix(bodyCol, skyReflect, fresnel * 0.42 * uIsFrontPass) + uSunColor * spec * uIsFrontPass;
 
     // Atmospheric distance blend
@@ -918,21 +935,21 @@ const WATER_FRAGMENT_SHADER = `
     float stoneGrain = vnoise(refractUv * 42.0);
     vec3 floorBase = mix(vec3(0.48, 0.46, 0.41), vec3(0.74, 0.71, 0.63), grout * 0.85 + stoneGrain * 0.15);
 
-    // Chromatic RGB caustic network: live PDE optical convergence + animated sunlit ripple web
-    float cR = texture2D(uWaterTex, clamp(refractUv + vec2(0.0045, 0.002), 0.0, 1.0)).b;
+    // Chromatic RGB caustic network: live PDE optical convergence + URP animated sunlit ripple web
+    float cR = texture2D(uWaterTex, clamp(refractUv + vec2(0.0055, 0.0024), 0.0, 1.0)).b;
     float cG = texture2D(uWaterTex, refractUv).b;
-    float cB = texture2D(uWaterTex, clamp(refractUv - vec2(0.0045, 0.0025), 0.0, 1.0)).b;
-    float caustWebA = 1.0 - abs(vnoise(refractUv * 15.0 + vec2(uTime * 0.32, -uTime * 0.24) + N.xz * 1.4) * 2.0 - 1.0);
-    float caustWebB = 1.0 - abs(vnoise(refractUv * 21.0 + vec2(-uTime * 0.26, uTime * 0.31) - N.xz * 1.2) * 2.0 - 1.0);
-    float causticNet = pow(clamp(caustWebA * caustWebB, 0.0, 1.0), 2.4);
+    float cB = texture2D(uWaterTex, clamp(refractUv - vec2(0.0055, 0.0028), 0.0, 1.0)).b;
+    float caustWebA = 1.0 - abs(vnoise(refractUv * 15.0 + vec2(uTime * 0.32, -uTime * 0.24) + N.xz * 1.55) * 2.0 - 1.0);
+    float caustWebB = 1.0 - abs(vnoise(refractUv * 22.0 + vec2(-uTime * 0.26, uTime * 0.31) - N.xz * 1.35) * 2.0 - 1.0);
+    float causticNet = pow(clamp(caustWebA * caustWebB, 0.0, 1.0), 2.15);
     float siltAtten = 1.0 - clamp(turbidity * 0.72, 0.0, 0.72);
-    vec3 causticRGB = (vec3(cR, cG, cB) * 1.15 + vec3(0.95, 0.99, 0.88) * causticNet * 0.95) * siltAtten;
-    vec3 litFloor = floorBase * (0.56 + 0.52 * NdotL) + causticRGB * uSunColor * 0.92;
+    vec3 causticRGB = (vec3(cR * 1.06, cG * 1.02, cB * 0.98) * 1.25 + vec3(0.98, 1.0, 0.88) * causticNet * 1.15) * siltAtten;
+    vec3 litFloor = floorBase * (0.58 + 0.52 * NdotL) + causticRGB * uSunColor * 1.02;
 
     // 4. Real Beer-Lambert exponential depth absorption (shallow clear turquoise -> deep ocean teal)
     float localDepth = max(0.22, physDepth * 0.75 + vHeight * 0.45);
-    vec3 absorption = exp(-localDepth * vec3(0.48, 0.15, 0.075));
-    vec3 deepTint = vec3(0.025, 0.20, 0.34);
+    vec3 absorption = exp(-localDepth * vec3(0.46, 0.14, 0.072));
+    vec3 deepTint = vec3(0.024, 0.21, 0.35);
     vec3 refractedColor = mix(deepTint, litFloor * absorption, clamp(absorption.g * 0.95, 0.22, 0.96));
 
     // Suspended seabed silt / turbidity plume kicked up by footsteps & sinking stones
@@ -940,31 +957,33 @@ const WATER_FRAGMENT_SHADER = `
     refractedColor = mix(refractedColor, siltCloud, clamp(turbidity * 0.58, 0.0, 0.62));
 
     // 5. Subsurface Scattering (SSS) emerald-turquoise translucency through thin backlit crests
-    float sssBack = pow(clamp(dot(V, -L + N * 0.48), 0.0, 1.0), 3.0);
-    float crestMask = smoothstep(0.01, 0.26, vHeight + 0.05);
-    vec3 sssColor = vec3(0.06, 0.64, 0.68) * (sssBack * 0.46 + crestMask * 0.2) * (0.45 + 0.55 * NdotL);
+    float sssBack = pow(clamp(dot(V, -L + N * 0.50), 0.0, 1.0), 2.8);
+    float crestMask = smoothstep(0.008, 0.25, vHeight + 0.055);
+    vec3 sssColor = vec3(0.05, 0.70, 0.74) * (sssBack * 0.54 + crestMask * 0.24) * (0.48 + 0.52 * NdotL);
 
-    // 6. Schlick Fresnel Reflection + Crisp GGX Sun Specular Glints
-    float fresnel = 0.025 + 0.92 * pow(1.0 - NdotV, 4.8);
+    // 6. Schlick Fresnel Reflection + URP GGX Sun Specular Glints & Optical Glare Halo
+    float fresnel = 0.025 + 0.92 * pow(1.0 - NdotV, 4.6);
     vec3 R = reflect(-V, N);
     vec3 skyReflect = sampleSky(R);
 
-    float specSharp = pow(max(dot(N, H), 0.0), 380.0) * 3.1;
-    float specBroad = pow(max(dot(N, H), 0.0), 42.0) * 0.22;
-    vec3 specular = uSunColor * (specSharp + specBroad);
+    float NdotH = max(dot(N, H), 0.0);
+    float specCore = pow(NdotH, 420.0) * 3.85;
+    float specHalo = pow(NdotH, 36.0) * 0.32;
+    vec3 specular = uSunColor * (specCore + specHalo);
 
     vec3 waterColor = mix(refractedColor + sssColor, skyReflect, fresnel) + specular;
 
-    // 7. Delicate lacy whitewater foam + aerated turbulent walking-entropy wake streaks
+    // 7. Delicate lacy whitewater foam + stone-pillar shoreline contact foam + walking-entropy wake streaks
     float foamLace = vnoise(vUv * 68.0 + flowShift * 1.3) * vnoise(vUv * 36.0 - flowShift * 0.8);
-    float foamMask = smoothstep(0.40, 0.90, vFoam * 0.82 + walkingEntropy * 0.44 + foamLace * 0.46);
-    vec3 foamColor = vec3(0.95, 0.98, 0.99) * (0.76 + 0.24 * NdotL);
-    waterColor = mix(waterColor, foamColor, clamp(foamMask * 0.56, 0.0, 0.62));
+    float obstacleContact = smoothstep(0.76, 0.96, phys.a) * (0.55 + 0.45 * foamLace);
+    float foamMask = smoothstep(0.39, 0.89, vFoam * 0.84 + walkingEntropy * 0.46 + foamLace * 0.46 + obstacleContact * 0.65);
+    vec3 foamColor = vec3(0.96, 0.99, 1.0) * (0.78 + 0.22 * NdotL);
+    waterColor = mix(waterColor, foamColor, clamp(foamMask * 0.60, 0.0, 0.68));
 
     // 8. Crisp outer rim glint where the top water plane meets the 4 vertical cuboid walls
     float borderDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
     float rimGlint = 1.0 - smoothstep(0.0, 0.014, borderDist);
-    waterColor = mix(waterColor, vec3(0.88, 0.98, 1.0), rimGlint * 0.55);
+    waterColor = mix(waterColor, vec3(0.90, 0.99, 1.0), rimGlint * 0.58);
 
     // 9. Optional Physics & Walking Entropy Field Overlay (visualizes turbulent wake entropy + dilation)
     if (uShowField > 0.5) {
@@ -979,8 +998,58 @@ const WATER_FRAGMENT_SHADER = `
     float fogFactor = 1.0 - exp(-pow(dist * 0.020, 2.0));
     waterColor = mix(waterColor, vec3(0.875, 0.91, 0.941), clamp(fogFactor, 0.0, 0.62));
 
-    float waterAlpha = clamp(0.47 + clamp(physDepth * 0.06, 0.0, 0.14) + fresnel * 0.30 + foamMask * 0.32 + turbidity * 0.14 + rimGlint * 0.26, 0.47, 0.94);
+    float waterAlpha = clamp(0.46 + clamp(physDepth * 0.06, 0.0, 0.14) + fresnel * 0.30 + foamMask * 0.34 + turbidity * 0.14 + rimGlint * 0.26, 0.46, 0.94);
     gl_FragColor = vec4(waterColor, waterAlpha);
+  }
+`;
+
+const SEABED_CAUSTIC_VERTEX_SHADER = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SEABED_CAUSTIC_FRAGMENT_SHADER = `
+  uniform sampler2D uWaterTex;
+  uniform sampler2D uPhysicsTex;
+  uniform float uTime;
+  uniform vec3 uSunColor;
+  varying vec2 vUv;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  void main() {
+    vec4 phys = texture2D(uPhysicsTex, vUv);
+    float turbidity = phys.r;
+    float cR = texture2D(uWaterTex, clamp(vUv + vec2(0.006, 0.003), 0.0, 1.0)).b;
+    float cG = texture2D(uWaterTex, vUv).b;
+    float cB = texture2D(uWaterTex, clamp(vUv - vec2(0.006, 0.003), 0.0, 1.0)).b;
+
+    float wA = 1.0 - abs(vnoise(vUv * 15.0 + vec2(uTime * 0.34, -uTime * 0.25)) * 2.0 - 1.0);
+    float wB = 1.0 - abs(vnoise(vUv * 22.0 + vec2(-uTime * 0.27, uTime * 0.32)) * 2.0 - 1.0);
+    float net = pow(clamp(wA * wB, 0.0, 1.0), 2.1);
+
+    float edgeFade = smoothstep(0.0, 0.04, min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y)));
+    float siltAtten = (1.0 - clamp(turbidity * 0.72, 0.0, 0.72)) * edgeFade;
+    vec3 col = (vec3(cR * 1.08, cG * 1.04, cB * 0.98) * 0.42 + vec3(0.68, 0.96, 0.98) * net * 0.62) * uSunColor * siltAtten;
+    gl_FragColor = vec4(col, 1.0);
   }
 `;
 
@@ -1151,6 +1220,7 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
     currentSpeedMs: 0.54,
   });
   const [walkerEnabled, setWalkerEnabled] = useState<boolean>(true);
+  const [fishEnabled, setFishEnabled] = useState<boolean>(true);
   const [running, setRunning] = useState<boolean>(true);
   const [dockExpanded, setDockExpanded] = useState<boolean>(true);
   const [metrics, setMetrics] = useState<WaterMetrics>({
@@ -1185,6 +1255,9 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
   const interiorRef = useRef<SpacetimeWaterInteriorState>(
     createSpacetimeWaterInterior(waterSimRef.current, { mode: 'full', dimWarp: 0.85 })
   );
+  const fishSimRef = useRef<SpacetimeWaterFishState>(
+    createSpacetimeWaterFish(waterSimRef.current, true)
+  );
   const runningRef = useRef<boolean>(running);
   const toolRef = useRef<WaterTool>(tool);
   const showFieldRef = useRef<boolean>(showField);
@@ -1212,7 +1285,7 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.96;
+    renderer.toneMappingExposure = 1.04;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
@@ -1228,11 +1301,11 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
     scene.background = new THREE.Color(0xdfe8f0);
     scene.fog = new THREE.FogExp2(0xdfe8f0, 0.022);
 
-    // Mandatory Studio PBR environment map on every device (calibrated intensity so stone stays sculptural)
+    // Mandatory Studio PBR environment map on every device (URP calibrated specular response)
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.42;
+    scene.environmentIntensity = 0.56;
     pmremGenerator.dispose();
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 140);
@@ -1290,12 +1363,14 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
     rimLight.position.set(-10, 7, -9);
     scene.add(rimLight);
 
-    // Subtle sunlit atmospheric sky dome for seamless outdoor horizon
-    const skyGeo = new THREE.SphereGeometry(68, 24, 16);
+    // URP Physically-Inspired Rayleigh/Mie Atmospheric Sky Dome with Solar Corona & High Cirrus
+    const skyGeo = new THREE.SphereGeometry(68, 28, 18);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
-      uniforms: {},
+      uniforms: {
+        uSunDir: { value: sunDir.clone() },
+      },
       vertexShader: `
         varying vec3 vDir;
         void main() {
@@ -1304,10 +1379,44 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
         }
       `,
       fragmentShader: `
+        uniform vec3 uSunDir;
         varying vec3 vDir;
+        float hash21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.53);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
         void main() {
-          float h = clamp(vDir.y, 0.0, 1.0);
-          vec3 col = mix(vec3(0.91, 0.933, 0.953), vec3(0.55, 0.74, 0.91), smoothstep(0.0, 0.65, h));
+          vec3 d = normalize(vDir);
+          float h = clamp(d.y, 0.0, 1.0);
+          vec3 horizon = vec3(0.91, 0.935, 0.956);
+          vec3 mid = vec3(0.56, 0.76, 0.93);
+          vec3 zenith = vec3(0.28, 0.54, 0.82);
+          vec3 col = mix(horizon, mid, smoothstep(0.0, 0.34, h));
+          col = mix(col, zenith, smoothstep(0.30, 0.92, h));
+
+          // Mie forward-scatter solar corona & warm horizon scatter
+          float sunAmt = max(dot(d, normalize(uSunDir)), 0.0);
+          col += vec3(1.0, 0.95, 0.85) * (pow(sunAmt, 12.0) * 0.24 + pow(sunAmt, 96.0) * 0.52);
+
+          // Soft sunlit high-altitude cirrus wisps
+          if (d.y > 0.06) {
+            vec2 cloudUv = d.xz / (d.y + 0.24) * 1.4;
+            float c1 = vnoise(cloudUv * 2.1);
+            float c2 = vnoise(cloudUv * 4.7 + vec2(3.1, 1.7));
+            float cirrus = smoothstep(0.54, 0.86, c1 * 0.62 + c2 * 0.38) * smoothstep(0.06, 0.32, d.y);
+            col = mix(col, vec3(0.98, 0.985, 0.995), cirrus * 0.26);
+          }
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -1541,6 +1650,27 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
     waterMesh.renderOrder = 4;
     scene.add(waterMesh);
 
+    // URP Live Projected Underwater RGB Caustic Shimmer directly on the travertine seabed
+    const seabedCausticGeo = new THREE.PlaneGeometry(POOL_SIZE * 0.994, POOL_SIZE * 0.994);
+    seabedCausticGeo.rotateX(-Math.PI / 2);
+    const seabedCausticMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uWaterTex: { value: waterTex },
+        uPhysicsTex: { value: physicsTex },
+        uTime: { value: 0 },
+        uSunColor: { value: new THREE.Color(0xfff5e2) },
+      },
+      vertexShader: SEABED_CAUSTIC_VERTEX_SHADER,
+      fragmentShader: SEABED_CAUSTIC_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const seabedCausticMesh = new THREE.Mesh(seabedCausticGeo, seabedCausticMat);
+    seabedCausticMesh.position.y = floorY + 0.014;
+    seabedCausticMesh.renderOrder = 0;
+    scene.add(seabedCausticMesh);
+
     // 4 Vertical Water Cuboid Side Walls (Back inner volume + Front optical cutaway shell)
     const waterSideGeo = buildWaterCuboidSideGeometry(POOL_SIZE, WATER_SEGS);
     const makeSideMat = (isFrontPass: boolean) =>
@@ -1760,6 +1890,42 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
     worldlineLine.frustumCulled = false;
     worldlineLine.renderOrder = 1;
     interiorGroup.add(worldlineLine);
+
+    // --- 38 GPU-Instanced Sculpted 3D Marine Fish (1 Single Draw Call, GPU S-Curve Swim Shader) ---
+    const fishInit = fishSimRef.current;
+    const fishGeo = createSculptedFishGeometry();
+    const fishPhases = new Float32Array(FISH_COUNT);
+    const fishSpeciesArr = new Float32Array(FISH_COUNT);
+    const fishSeeds = new Float32Array(FISH_COUNT);
+    for (let i = 0; i < FISH_COUNT; i++) {
+      fishPhases[i] = fishInit.fishes[i]?.swimPhase ?? 0;
+      fishSpeciesArr[i] = fishInit.fishes[i]?.speciesIndex ?? 0;
+      fishSeeds[i] = (i * 0.6180339887) % 1;
+    }
+    const fishPhaseAttr = new THREE.InstancedBufferAttribute(fishPhases, 1);
+    fishPhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    fishGeo.setAttribute('aSwimPhase', fishPhaseAttr);
+    fishGeo.setAttribute('aSpecies', new THREE.InstancedBufferAttribute(fishSpeciesArr, 1));
+    fishGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(fishSeeds, 1));
+
+    const fishMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uWaterLevel: { value: simInit.waterLevel },
+        uSunDir: { value: sunDir.clone() },
+        uSunColor: { value: new THREE.Color(0xfff5e2) },
+      },
+      vertexShader: FISH_VERTEX_SHADER,
+      fragmentShader: FISH_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: true,
+      side: THREE.DoubleSide,
+    });
+
+    const fishInstanced = new THREE.InstancedMesh(fishGeo, fishMat, FISH_COUNT);
+    fishInstanced.frustumCulled = false;
+    fishInstanced.renderOrder = 1;
+    scene.add(fishInstanced);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -2060,6 +2226,24 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
           worldlineGeo.setDrawRange(0, wlCount);
         }
       }
+
+      // 5. Sync 38 GPU-Instanced Schooling 3D Marine Fish inside the water cuboid
+      const fishSim = fishSimRef.current;
+      fishInstanced.visible = fishSim.enabled;
+      if (fishSim.enabled) {
+        for (let i = 0; i < fishSim.fishes.length; i++) {
+          const f = fishSim.fishes[i];
+          _dummyPos.set(f.x, f.y, f.z);
+          _fishEuler.set(f.roll, -f.yaw, f.pitch, 'YZX');
+          _dummyQuat.setFromEuler(_fishEuler);
+          _dummyScale.setScalar(f.scale);
+          _dummyMatrix.compose(_dummyPos, _dummyQuat, _dummyScale);
+          fishInstanced.setMatrixAt(i, _dummyMatrix);
+          fishPhases[i] = f.swimPhase;
+        }
+        fishInstanced.instanceMatrix.needsUpdate = true;
+        fishPhaseAttr.needsUpdate = true;
+      }
     };
 
     const tick = () => {
@@ -2070,11 +2254,13 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
 
       const sim = waterSimRef.current;
       const interior = interiorRef.current;
+      const fishSim = fishSimRef.current;
       if (runningRef.current) {
         const substeps = isSoftwareGl ? 3 : 1;
         for (let s = 0; s < substeps; s++) {
           stepSpacetimeWater(sim, 1 / 60);
           stepSpacetimeWaterInterior(interior, sim, 1 / 60);
+          stepSpacetimeWaterFish(fishSim, sim, interior, 1 / 60);
         }
         waterTex.image.data = sim.rgbaBuffer;
         waterTex.needsUpdate = true;
@@ -2088,6 +2274,10 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
       waterMat.uniforms.uFlowDrive.value = sim.flowDrive;
       waterMat.uniforms.uShowField.value = showFieldRef.current ? 1.0 : 0.0;
       waterMat.uniforms.uPatternId.value = patternToInt(sim.pattern);
+
+      seabedCausticMat.uniforms.uTime.value = sim.simTime;
+      fishMat.uniforms.uTime.value = sim.simTime;
+      fishMat.uniforms.uWaterLevel.value = sim.waterLevel;
 
       for (const sMat of [waterSideBackMat, waterSideFrontMat]) {
         sMat.uniforms.uTime.value = sim.simTime;
@@ -2194,6 +2384,7 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
       stepSpacetimeWater(nextSim);
     }
     waterSimRef.current = nextSim;
+    fishSimRef.current = createSpacetimeWaterFish(nextSim, fishEnabled);
     rebuildSculptureRef.current?.(nextPattern);
     syncTexRef.current?.();
     setMetrics(computeWaterMetrics(nextSim));
@@ -2203,6 +2394,12 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
     const next = !walkerEnabled;
     setWalkerEnabled(next);
     waterSimRef.current.walker.enabled = next;
+  };
+
+  const handleToggleFish = () => {
+    const next = !fishEnabled;
+    setFishEnabled(next);
+    fishSimRef.current.enabled = next;
   };
 
   const handleToggleDive = () => {
@@ -2418,6 +2615,22 @@ export const SpacetimeWater3D: React.FC<SpacetimeWater3DProps> = ({
                 >
                   <Footprints className="w-3 h-3" />
                   <span>Walker</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="water-fish-toggle"
+                  aria-pressed={fishEnabled}
+                  onClick={handleToggleFish}
+                  title="Toggle 38 schooling 3D marine fish coupled to ocean currents"
+                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                    fishEnabled
+                      ? 'bg-[#FFFFFF] text-[#156C86] border-[#156C86]'
+                      : 'bg-[#EFECE4] text-[#545047] border-[#D5CFC2]'
+                  }`}
+                >
+                  <Fish className="w-3 h-3" />
+                  <span>Fish</span>
                 </button>
 
                 <button
